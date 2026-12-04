@@ -1,0 +1,24 @@
+name: discover
+on: workflow_dispatch
+jobs:
+  discover:
+    runs-on: windows-latest
+    steps:
+      - name: Fetch HDL Setup Tool 2 package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dl | Out-Null
+          $h = @{ 'User-Agent' = 'Mozilla/5.0' }
+          Invoke-WebRequest -Uri 'https://support.eldi.no/helpdesk/attachments/47325875694' -Headers $h -OutFile dl/setup2.bin -PassThru | Select-Object StatusCode, Headers | Format-List | Out-String | Write-Host
+          Get-Item dl/setup2.bin | Select-Object Length | Write-Host
+          $bytes = [IO.File]::ReadAllBytes("$PWD/dl/setup2.bin")[0..7]
+          Write-Host ("magic: " + ($bytes | ForEach-Object { $_.ToString('x2') }) -join ' ')
+          7z l dl/setup2.bin | Select-Object -First 40
+      - name: Look at HDL Studio page
+        shell: pwsh
+        run: |
+          $u = 'https://www.hdlaonline.com/eshop/en/support/products/knx-bupsro-software/knx-buspro/hdl-studio-v1-9-65'
+          $r = Invoke-WebRequest -Uri $u -UseBasicParsing -UserAgent 'Mozilla/5.0'
+          Write-Host "status $($r.StatusCode) len $($r.Content.Length) type $($r.Headers['Content-Type'])"
+          [regex]::Matches($r.Content, '(?i)https?://[^"''\s<>]+\.(zip|rar|exe|msi|7z)') | ForEach-Object { Write-Host $_.Value }
+          [regex]::Matches($r.Content, '(?i)href="[^"]*(download|file|zip)[^"]*"') | Select-Object -First 15 | ForEach-Object { Write-Host $_.Value }
