@@ -1,0 +1,36 @@
+name: explorer-openwith3
+on: workflow_dispatch
+jobs:
+  e:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          New-Item -ItemType Directory -Force shots,C:\Pics | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          Add-Type @"
+          using System; using System.Runtime.InteropServices;
+          public class W { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,int e); }
+          "@
+          function Shot($n){ $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $bmp.Save("$PWD\shots\$n.png") }
+          function Click($x,$y,$btn=1){ [void][W]::SetCursorPos($x,$y); Start-Sleep -Milliseconds 300; if($btn -eq 2){[W]::mouse_event(8,0,0,0,0);[W]::mouse_event(16,0,0,0,0)}else{[W]::mouse_event(2,0,0,0,0);[W]::mouse_event(4,0,0,0,0)}; Start-Sleep 2 }
+          $img = New-Object System.Drawing.Bitmap 640,400
+          $g=[System.Drawing.Graphics]::FromImage($img)
+          $br=New-Object System.Drawing.Drawing2D.LinearGradientBrush((New-Object System.Drawing.Point 0,0),(New-Object System.Drawing.Point 640,400),[System.Drawing.Color]::SteelBlue,[System.Drawing.Color]::Gold)
+          $g.FillRectangle($br,0,0,640,400)
+          $g.DrawString('Sample picture',(New-Object System.Drawing.Font 'Arial',28),[System.Drawing.Brushes]::White,40,160)
+          $img.Save('C:\Pics\sample.jpg',[System.Drawing.Imaging.ImageFormat]::Jpeg)
+          Start-Process explorer.exe 'C:\Pics'
+          Start-Sleep 8; Shot 'e1-open'
+          Click 845 85; Start-Sleep 2; Shot 'e2-max'
+          Click 215 172 2; Start-Sleep 2; Shot 'e3-menu'; [System.Windows.Forms.SendKeys]::SendWait('h'); Start-Sleep 2; Shot 'e4-h'; [System.Windows.Forms.SendKeys]::SendWait('{RIGHT}'); Start-Sleep 2; Shot 'e5-right'
+          Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "$($_.ProcessName) | $($_.MainWindowTitle)" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e
+          path: shots
