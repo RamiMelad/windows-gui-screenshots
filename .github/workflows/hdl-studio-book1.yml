@@ -1,0 +1,94 @@
+name: hdl-studio-book1
+on: workflow_dispatch
+jobs:
+  studio:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Resolution
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep 5
+      - name: Download
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dl,shots,out | Out-Null
+          Invoke-WebRequest -Uri 'https://www.hdlaonline.com/eshop/en/support/products/knx-bupsro-software/knx-buspro/hdl-studio-v1-9-65' -Headers @{ 'User-Agent' = 'Mozilla/5.0' } -OutFile dl/studio.zip
+          Expand-Archive dl/studio.zip -DestinationPath dl/x -Force
+          Get-ChildItem dl/x -Recurse | Select-Object FullName | Out-File out/listing.txt
+      - name: Install with wizard shots
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          Add-Type @"
+          using System; using System.Runtime.InteropServices; using System.Text;
+          public class W {
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+          }
+          "@
+          function Title { $sb = New-Object System.Text.StringBuilder 256; [void][W]::GetWindowText([W]::GetForegroundWindow(),$sb,256); $sb.ToString() }
+          function Shot($n){ $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $bmp.Save("$PWD\shots\$n.png"); Write-Host "shot $n $($b.Width)x$($b.Height) | fg: $(Title)" }
+          function Front { $p = Get-Process | Where-Object { $_.MainWindowTitle -match 'Setup|HDL' -and $_.MainWindowTitle -notmatch 'Studio' } | Select-Object -First 1; if ($p) { [void][W]::SetForegroundWindow($p.MainWindowHandle) }; Start-Sleep 1 }
+          $inst = (Get-ChildItem dl/x -Filter *.exe | Select-Object -First 1).FullName
+          Start-Process $inst
+          Start-Sleep 10; Front; Shot 'w01-welcome'
+          [System.Windows.Forms.SendKeys]::SendWait('%n'); Start-Sleep 2; Front; Shot 'w02-license'
+          [System.Windows.Forms.SendKeys]::SendWait('%a'); Start-Sleep 1; [System.Windows.Forms.SendKeys]::SendWait('%n'); Start-Sleep 2; Front; Shot 'w03-dir'
+          [System.Windows.Forms.SendKeys]::SendWait('%n'); Start-Sleep 2; Front; Shot 'w04-next'
+          [System.Windows.Forms.SendKeys]::SendWait('%n'); Start-Sleep 2; Front; Shot 'w05-ready'
+          [System.Windows.Forms.SendKeys]::SendWait('%i'); Start-Sleep 3; Front; Shot 'w06-installing'
+          Start-Sleep 25; Front; Shot 'w07-progress'
+          Start-Sleep 20; Front; Shot 'w08-finish'
+          [System.Windows.Forms.SendKeys]::SendWait('%f'); Start-Sleep 3; Shot 'w09-done'
+          if (-not (Test-Path 'C:\HDLStudio')) {
+            Write-Host 'wizard install incomplete, falling back to silent'
+            $p = Start-Process $inst -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/DIR=C:\HDLStudio' -PassThru -Wait
+            Write-Host "silent exit $($p.ExitCode)"
+          }
+          (Get-Item 'C:\HDLStudio\Buspro Studio.exe').VersionInfo | Out-String | Out-File out/version.txt
+      - name: Launch and menus
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          Add-Type @"
+          using System; using System.Runtime.InteropServices; using System.Text;
+          public class W {
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,int e);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+          }
+          "@
+          function Title { $sb = New-Object System.Text.StringBuilder 256; [void][W]::GetWindowText([W]::GetForegroundWindow(),$sb,256); $sb.ToString() }
+          function Click($x,$y){ [void][W]::SetCursorPos($x,$y); Start-Sleep -Milliseconds 200; [W]::mouse_event(2,0,0,0,0); [W]::mouse_event(4,0,0,0,0) }
+          function Shot($n){ $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $bmp.Save("$PWD\shots\$n.png"); Write-Host "shot $n | fg: $(Title)" }
+          function Front { $p = Get-Process | Where-Object { $_.MainWindowTitle } | Where-Object { $_.ProcessName -match 'Studio|Buspro' } | Select-Object -First 1; if ($p) { [void][W]::SetForegroundWindow($p.MainWindowHandle) }; Start-Sleep 1 }
+          Start-Process 'C:\HDLStudio\Buspro Studio.exe' -WorkingDirectory 'C:\HDLStudio'
+          Start-Sleep 30; Front; Shot 'l01-first-launch'
+          [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 2; Front; Shot 'l02-main'
+          Click 62 15; Start-Sleep 1; Shot 'm01-file-menu'
+          [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1
+          Click 105 15; Start-Sleep 1; Shot 'm02-tool-menu'
+          [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1
+          Click 149 15; Start-Sleep 1; Shot 'm03-help-menu'
+          Click 170 40; Start-Sleep 2; Shot 'm04-help-item'
+          [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1
+          Click 490 48; Start-Sleep 2; Shot 'm05-catalogue-noproject'
+          [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1
+          "HDL Studio captures. Version: see version.txt. Menu paths: Help menu = top bar 'Help'; Device catalogue = toolbar 'Device catalogue'; login wall on '+ Project list'." | Out-File out/capture-notes.txt
+          Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { Write-Host "$($_.ProcessName): $($_.MainWindowTitle)" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: studio-book1
+          path: |
+            shots
+            out
