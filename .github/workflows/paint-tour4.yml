@@ -1,0 +1,46 @@
+name: paint-tour4
+on: workflow_dispatch
+jobs:
+  paint:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          Add-Type @"
+          using System; using System.Runtime.InteropServices;
+          public class W { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,int e);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int c);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }
+          "@
+          function Shot($n){ $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $bmp.Save("$PWD\shots\$n.png") }
+          function Front { $p = Get-Process mspaint | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1; [void][W]::ShowWindow($p.MainWindowHandle,3); [void][W]::SetForegroundWindow($p.MainWindowHandle); Start-Sleep 1 }
+          function Keys($k){ Front; [System.Windows.Forms.SendKeys]::SendWait($k); Start-Sleep 2 }
+          $img = New-Object System.Drawing.Bitmap 640,400
+          $g=[System.Drawing.Graphics]::FromImage($img)
+          $br=New-Object System.Drawing.Drawing2D.LinearGradientBrush((New-Object System.Drawing.Point 0,0),(New-Object System.Drawing.Point 640,400),[System.Drawing.Color]::SteelBlue,[System.Drawing.Color]::Gold)
+          $g.FillRectangle($br,0,0,640,400)
+          $g.DrawString('Sample picture 640x400',(New-Object System.Drawing.Font 'Arial',28),[System.Drawing.Brushes]::White,40,160)
+          $img.Save("$PWD\sample.png")
+          Start-Process mspaint.exe -ArgumentList "`"$PWD\sample.png`""
+          Start-Sleep 12; Front; Start-Sleep 2; Shot 'paint-open'; Shot 'paint-status'
+          function Click($x,$y){ [void][W]::SetCursorPos($x,$y); Start-Sleep -Milliseconds 300; [W]::mouse_event(2,0,0,0,0); [W]::mouse_event(4,0,0,0,0); Start-Sleep 2 }
+          function Triple($x,$y){ Front; [void][W]::SetCursorPos($x,$y); Start-Sleep -Milliseconds 300; for($i=0;$i -lt 3;$i++){ [W]::mouse_event(2,0,0,0,0); [W]::mouse_event(4,0,0,0,0); Start-Sleep -Milliseconds 120 }; Start-Sleep 1 }
+          Keys '^w'; Shot 'paint-resize'
+          Click 219 157; Shot 'paint-pixels'
+          Click 73 268; Shot 'paint-aspect'
+          Click 249 189; [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep 1; [System.Windows.Forms.SendKeys]::SendWait('320'); Start-Sleep 1; Start-Sleep 1
+          Click 249 231; [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep 1; [System.Windows.Forms.SendKeys]::SendWait('200'); Start-Sleep 1; Start-Sleep 1; Shot 'paint-numbers'
+          Click 156 456; Shot 'paint-check'
+          Keys '{F12}'; Start-Sleep 3; Click 603 363; Start-Sleep 1; Shot 'paint-saveas-types'
+          Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "$($_.ProcessName) | $($_.MainWindowTitle)" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paint
+          path: shots
