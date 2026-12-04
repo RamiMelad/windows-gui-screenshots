@@ -1,0 +1,23 @@
+name: hdl-studio-probe
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dl,out | Out-Null
+          $u = 'https://www.hdlaonline.com/eshop/en/support/products/knx-bupsro-software/knx-buspro/hdl-studio-v1-9-65'
+          $r = Invoke-WebRequest -Uri $u -Headers @{ 'User-Agent' = 'Mozilla/5.0' } -OutFile dl/studio.bin -PassThru -ErrorAction Continue
+          $r.Headers | Out-String | Tee-Object out/headers.txt
+          (Get-Item dl/studio.bin).Length | Tee-Object out/size.txt
+          Get-Content dl/studio.bin -TotalCount 5 -Encoding Byte | Out-String
+          $txt = [System.Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$PWD\dl\studio.bin"))
+          if ($txt.Length -gt 100) { [regex]::Matches($txt,'https?://[^"''\s<>]+\.(zip|exe|rar|msi)') | ForEach-Object { $_.Value } | Sort-Object -Unique | Tee-Object out/links.txt }
+          $txt.Substring(0,[Math]::Min(3000,$txt.Length)) | Out-File out/head.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-out
+          path: out
