@@ -1,0 +1,75 @@
+name: android-apk-proof
+on: workflow_dispatch
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+          grep -cE 'vmx|svm' /proc/cpuinfo || true
+          nproc
+          free -m
+          df -h /
+      - name: Fetch APKs from official sources
+        run: |
+          mkdir -p apk shots
+          curl -sSL --retry 3 -o apk/ha.apk https://github.com/home-assistant/android/releases/download/2026.11.1/app-full-release.apk
+          curl -sSL --retry 3 -o apk/aqara.apk https://cdn.aqara.com/cdn/common/mainland/prd/statics/app/package/AqaraHome-Stable.apk
+          ls -l apk
+          sha256sum apk/*.apk | tee shots/apk-sha256.txt
+      - name: Emulator run
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: |
+            set +e
+            set -x
+            adb shell getprop ro.build.version.release
+            adb shell wm size
+            adb shell wm density
+            adb shell pm list packages -3 | sort > shots/packages-before.txt
+            adb install -r apk/ha.apk
+            ha=$(adb shell pm list packages -3 | grep -i homeassistant | sed 's/package://' | tr -d '\r' | head -1)
+            echo "ha pkg: $ha"
+            adb shell monkey -p "$ha" -c android.intent.category.LAUNCHER 1
+            sleep 15
+            adb exec-out screencap -p > shots/ha-01.png
+            adb shell uiautomator dump /sdcard/ha1.xml > /dev/null 2>&1; adb pull /sdcard/ha1.xml shots/ha-01.xml
+            sleep 15
+            adb exec-out screencap -p > shots/ha-02.png
+            adb shell uiautomator dump /sdcard/ha2.xml > /dev/null 2>&1; adb pull /sdcard/ha2.xml shots/ha-02.xml
+            adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' >> shots/focus.txt
+            adb shell am force-stop "$ha"
+            sleep 3
+            adb install -r apk/aqara.apk
+            aq=$(adb shell pm list packages -3 | grep -i lumi | sed 's/package://' | tr -d '\r' | head -1)
+            echo "aqara pkg: $aq"
+            adb shell monkey -p "$aq" -c android.intent.category.LAUNCHER 1
+            sleep 20
+            adb exec-out screencap -p > shots/aqara-01.png
+            adb shell uiautomator dump /sdcard/aq1.xml > /dev/null 2>&1; adb pull /sdcard/aq1.xml shots/aqara-01.xml
+            sleep 15
+            adb exec-out screencap -p > shots/aqara-02.png
+            adb shell uiautomator dump /sdcard/aq2.xml > /dev/null 2>&1; adb pull /sdcard/aq2.xml shots/aqara-02.xml
+            sleep 15
+            adb exec-out screencap -p > shots/aqara-03.png
+            adb shell uiautomator dump /sdcard/aq3.xml > /dev/null 2>&1; adb pull /sdcard/aq3.xml shots/aqara-03.xml
+            adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' >> shots/focus.txt
+            adb shell pm list packages -3 | sort > shots/packages-after.txt
+            adb logcat -d -t 400 > shots/logcat-tail.txt
+            ls -l shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-proof
+          path: shots
