@@ -1,0 +1,52 @@
+name: hdl-studio-tour
+on: workflow_dispatch
+jobs:
+  studio:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dl,shots,out | Out-Null
+          Invoke-WebRequest -Uri 'https://www.hdlaonline.com/eshop/en/support/products/knx-bupsro-software/knx-buspro/hdl-studio-v1-9-65' -Headers @{ 'User-Agent' = 'Mozilla/5.0' } -OutFile dl/studio.zip
+          Expand-Archive dl/studio.zip -DestinationPath dl/x -Force
+          $p = Start-Process (Get-ChildItem dl/x -Filter *.exe | Select-Object -First 1).FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/DIR=C:\HDLStudio' -PassThru -Wait
+          Write-Host "install exit $($p.ExitCode)"
+      - name: Look
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          function Shot($n){ $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $bmp.Save("$PWD\shots\$n.png") }
+          Add-Type @"
+          using System; using System.Runtime.InteropServices;
+          public class W { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,int e); }
+          "@
+          function Click($x,$y){ [void][W]::SetCursorPos($x,$y); Start-Sleep -Milliseconds 200; [W]::mouse_event(2,0,0,0,0); [W]::mouse_event(4,0,0,0,0) }
+          function Step($n,$x,$y,$w=3){ Click $x $y; Start-Sleep 1; Shot "$n-a"; Start-Sleep $w; Shot $n }
+          Start-Process 'C:\HDLStudio\Buspro Studio.exe' -WorkingDirectory 'C:\HDLStudio'
+          Start-Sleep 25; Shot 't00-login'
+          Step 't01-close-login' 893 126 3
+          Step 't02-file' 62 15 2
+          Click 500 400; Start-Sleep 1
+          Step 't03-tool' 105 15 2
+          Click 500 400; Start-Sleep 1
+          Step 't04-help' 149 15 2
+          Click 500 400; Start-Sleep 1
+          Step 't05-search' 55 48 2
+          Click 500 400; Start-Sleep 1
+          Step 't06-ipconfig' 150 48 3
+          Click 500 400; Start-Sleep 1
+          Step 't07-network' 272 48 3
+          Click 500 400; Start-Sleep 1
+          Step 't08-catalogue' 490 48 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: studio-out
+          path: |
+            shots
+            out
