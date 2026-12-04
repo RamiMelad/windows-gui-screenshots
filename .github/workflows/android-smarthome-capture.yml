@@ -1,0 +1,338 @@
+name: android-smarthome-capture
+on: workflow_dispatch
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+          nproc
+          free -m
+          df -h /
+
+      - name: Fetch APKs from official sources
+        run: |
+          mkdir -p apk shots
+          curl -sSL --retry 3 -o apk/ha.apk https://github.com/home-assistant/android/releases/download/2026.11.1/app-full-release.apk
+          curl -sSL --retry 3 -o apk/openhab.apk https://github.com/openhab/openhab-android/releases/download/3.21.1-release/openhab-android.apk
+          curl -sSL --retry 3 -o apk/aqara.apk https://cdn.aqara.com/cdn/common/mainland/prd/statics/app/package/AqaraHome-Stable.apk
+          ls -l apk
+          sha256sum apk/*.apk | tee shots/apk-sha256.txt
+
+      - name: Start Home Assistant with demo entities
+        run: |
+          mkdir -p ha-config
+          printf 'default_config:\ndemo:\n' > ha-config/configuration.yaml
+          docker run -d --name ha -p 8123:8123 -v "$PWD/ha-config:/config" ghcr.io/home-assistant/home-assistant:stable
+          for i in $(seq 1 120); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8123/ || true)
+            echo "wait $i: $code"
+            if [ "$code" = "200" ]; then break; fi
+            sleep 5
+          done
+          docker ps --format '{{.Names}} {{.Status}}'
+
+      - name: Onboard Home Assistant and mint a token
+        run: |
+          set -e
+          curl -s http://localhost:8123/api/onboarding > shots/ha-onboarding.json
+          RESP=$(curl -s -X POST http://localhost:8123/api/onboarding/users -H 'Content-Type: application/json' -d '{"client_id":"http://localhost:8123/","name":"Demo","username":"demo","password":"demo-pass-1234","language":"en"}')
+          echo "$RESP" > shots/ha-onboarding-user.json
+          CODE=$(echo "$RESP" | jq -r '.auth_code')
+          TOKEN=$(curl -s -X POST http://localhost:8123/auth/token -H 'Content-Type: application/x-www-form-urlencoded' -d "grant_type=authorization_code&code=$CODE&client_id=http://localhost:8123/" | jq -r '.access_token')
+          echo "token length: ${#TOKEN}"
+          echo "$TOKEN" > /tmp/ha-token.txt
+          curl -s -X POST http://localhost:8123/api/onboarding/core_config -H "Authorization: Bearer $TOKEN" > /dev/null || true
+          curl -s -X POST http://localhost:8123/api/onboarding/analytics -H "Authorization: Bearer $TOKEN" > /dev/null || true
+          curl -s http://localhost:8123/api/states -H "Authorization: Bearer $TOKEN" | jq 'length' | tee shots/ha-state-count.txt
+
+      - name: Browser screenshots (Home Assistant, Node-RED, ESPHome, openHAB demo)
+        continue-on-error: true
+        run: |
+          set +e
+          mkdir -p shots
+          npm init -y > /dev/null 2>&1
+          npm i playwright@latest > /dev/null 2>&1
+          npx playwright install --with-deps chromium > /dev/null 2>&1
+
+          # Node-RED: real instance, default flow
+          nohup npx --yes node-red --userDir /tmp/nr --port 1880 > /tmp/nodered.log 2>&1 &
+          # ESPHome: dashboard with one real device config
+          python3 -m venv /tmp/esphome-venv > /dev/null 2>&1 || true
+          /tmp/esphome-venv/bin/pip install --quiet esphome > /tmp/esphome-install.log 2>&1 || python3 -m pip install --quiet --break-system-packages esphome >> /tmp/esphome-install.log 2>&1
+          ESPHOME=/tmp/esphome-venv/bin/esphome
+          [ -x "$ESPHOME" ] || ESPHOME=esphome
+          mkdir -p /tmp/esphome
+          cat > /tmp/esphome/living-room.yaml <<'YAML'
+          esphome:
+            name: living-room
+          esp32:
+            board: esp32dev
+            framework:
+              type: arduino
+          logger:
+          api:
+          ota:
+          wifi:
+            ssid: demo
+            password: demodemo
+          sensor:
+            - platform: uptime
+              name: Uptime
+          YAML
+          nohup "$ESPHOME" dashboard /tmp/esphome --port 6052 > /tmp/esphome-dash.log 2>&1 &
+
+          for i in $(seq 1 60); do
+            a=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:1880/ || true)
+            b=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:6052/ || true)
+            echo "services $i nodered=$a esphome=$b"
+            if [ "$a" = "200" ] && [ "$b" = "200" ]; then break; fi
+            sleep 5
+          done
+
+          cat > shot.mjs <<'JS'
+          import { chromium } from 'playwright';
+          import fs from 'fs';
+          let token = '';
+          try { token = fs.readFileSync('/tmp/ha-token.txt', 'utf8').trim(); } catch (e) {}
+          const shots = [
+            ['ha-dashboard-phone', 'http://localhost:8123/lovelace/0', { width: 412, height: 915 }],
+            ['ha-dashboard-desktop', 'http://localhost:8123/lovelace/0', { width: 1440, height: 900 }],
+            ['ha-devices', 'http://localhost:8123/config/devices/dashboard', { width: 1440, height: 900 }],
+            ['node-red-editor', 'http://localhost:1880/', { width: 1440, height: 900 }],
+            ['esphome-dashboard', 'http://localhost:6052/', { width: 1440, height: 900 }],
+            ['openhab-demo-overview', 'https://demo.openhab.org/overview', { width: 1440, height: 900 }],
+            ['openhab-demo-basicui-phone', 'https://demo.openhab.org/basicui/app', { width: 412, height: 915 }]
+          ];
+          const browser = await chromium.launch();
+          for (const [name, url, viewport] of shots) {
+            const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2 });
+            const page = await ctx.newPage();
+            try {
+              await page.goto('http://localhost:8123/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+              if (token) {
+                await page.evaluate((t) => {
+                  localStorage.setItem('hassTokens', JSON.stringify({
+                    access_token: t, token_type: 'Bearer', expires_in: 1800,
+                    refresh_token: '', clientId: 'http://localhost:8123/'
+                  }));
+                }, token).catch(() => {});
+              }
+              await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 });
+              await page.waitForTimeout(6000);
+              await page.screenshot({ path: `shots/${name}.png` });
+              console.log('shot ok', name);
+            } catch (e) {
+              console.log('shot failed', name, String(e).slice(0, 200));
+            }
+            await ctx.close();
+          }
+          await browser.close();
+          JS
+          node shot.mjs
+          ls -l shots
+
+      - name: Emulator run (Home Assistant app, openHAB app, Aqara app)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: |
+            set +e
+            cat > /tmp/ui.py <<'PY'
+            import subprocess, sys, re
+            import xml.etree.ElementTree as ET
+
+            def sh(*a):
+                return subprocess.run(list(a), capture_output=True, text=True).stdout
+
+            def dump():
+                sh("adb", "shell", "uiautomator", "dump", "/sdcard/ui.xml")
+                raw = subprocess.run(["adb", "exec-out", "cat", "/sdcard/ui.xml"], capture_output=True).stdout.decode("utf-8", "ignore")
+                i = raw.find("<?xml")
+                if i > 0:
+                    raw = raw[i:]
+                try:
+                    return ET.fromstring(raw)
+                except Exception:
+                    return None
+
+            def nodes(root):
+                out = []
+                if root is None:
+                    return out
+                for n in root.iter("node"):
+                    t = (n.get("text") or "").strip()
+                    d = (n.get("content-desc") or "").strip()
+                    rid = n.get("resource-id") or ""
+                    b = n.get("bounds") or ""
+                    m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", b)
+                    if not m:
+                        continue
+                    x1, y1, x2, y2 = map(int, m.groups())
+                    out.append({"text": t, "desc": d, "id": rid, "cx": (x1 + x2) // 2, "cy": (y1 + y2) // 2,
+                                "w": x2 - x1, "h": y2 - y1, "cls": n.get("class") or ""})
+                return out
+
+            def show():
+                for n in nodes(dump()):
+                    if n["text"] or n["desc"] or "Edit" in n["cls"]:
+                        print(f'{n["cls"]} id={n["id"]} text={n["text"]!r} desc={n["desc"]!r} at {n["cx"]},{n["cy"]} size {n["w"]}x{n["h"]}')
+
+            def tap(needle, pick=0):
+                hits = [n for n in nodes(dump()) if needle.lower() in (n["text"] + " " + n["desc"]).lower()]
+                if not hits:
+                    print("no hit for", needle)
+                    return 1
+                n = hits[min(pick, len(hits) - 1)]
+                sh("adb", "shell", "input", "tap", str(n["cx"]), str(n["cy"]))
+                print("tapped", needle, "->", n["text"] or n["desc"], n["cx"], n["cy"])
+                return 0
+
+            def taps(needles):
+                for x in needles:
+                    if tap(x) == 0:
+                        return 0
+                print("none of", needles, "found")
+                return 1
+
+            def field(index=0, pick=0):
+                hits = [n for n in nodes(dump()) if "EditText" in n["cls"] or n["id"].endswith("edit_text") or n["id"].endswith("input")]
+                if not hits:
+                    print("no text field")
+                    return 1
+                n = hits[min(index, len(hits) - 1)]
+                sh("adb", "shell", "input", "tap", str(n["cx"]), str(n["cy"]))
+                print("focused field", index, n["cx"], n["cy"])
+                return 0
+
+            def typ(text):
+                safe = text.replace(" ", "%s")
+                sh("adb", "shell", "input", "text", safe)
+                print("typed", text)
+
+            def clear():
+                for _ in range(80):
+                    sh("adb", "shell", "input", "keyevent", "67")
+                print("cleared")
+
+            def waitfor(needle, seconds=45):
+                import time
+                end = time.time() + seconds
+                while time.time() < end:
+                    if any(needle.lower() in (n["text"] + " " + n["desc"]).lower() for n in nodes(dump())):
+                        print("saw", needle)
+                        return 0
+                    time.sleep(3)
+                print("did not see", needle)
+                return 1
+
+            cmd = sys.argv[1]
+            if cmd == "show":
+                show()
+            elif cmd == "tap":
+                sys.exit(tap(sys.argv[2]))
+            elif cmd == "taps":
+                sys.exit(taps(sys.argv[2:]))
+            elif cmd == "field":
+                sys.exit(field(int(sys.argv[2]) if len(sys.argv) > 2 else 0))
+            elif cmd == "type":
+                typ(sys.argv[2])
+            elif cmd == "clear":
+                clear()
+            elif cmd == "wait":
+                sys.exit(waitfor(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 45))
+            PY
+
+            shot() { adb exec-out screencap -p > "shots/$1.png"; adb shell uiautomator dump "/sdcard/$1.xml" > /dev/null 2>&1; adb pull "/sdcard/$1.xml" "shots/$1.xml" > /dev/null 2>&1; adb shell dumpsys window | grep -E 'mCurrentFocus' >> shots/focus.txt; echo "== $1"; python3 /tmp/ui.py show; }
+
+            adb shell pm list packages -3 | sort > shots/packages-before.txt
+
+            # ---- Home Assistant companion app -> local HA with demo entities
+            adb install -r apk/ha.apk
+            HA=$(adb shell pm list packages -3 | grep -i homeassistant | sed 's/package://' | tr -d '\r' | head -1)
+            echo "ha package: $HA"
+            adb shell monkey -p "$HA" -c android.intent.category.LAUNCHER 1
+            sleep 15
+            shot ha-app-01-onboarding
+            python3 /tmp/ui.py field 0
+            sleep 2
+            python3 /tmp/ui.py clear
+            python3 /tmp/ui.py type "http://10.0.2.2:8123"
+            sleep 2
+            shot ha-app-02-url
+            python3 /tmp/ui.py taps "Connect" "Continue" "Next" "Log in" "Sign in"
+            sleep 15
+            shot ha-app-03-after-connect
+            python3 /tmp/ui.py wait "Home Assistant" 30
+            # login form: first field username, second password
+            python3 /tmp/ui.py field 0
+            sleep 1
+            python3 /tmp/ui.py type "demo"
+            sleep 1
+            python3 /tmp/ui.py field 1
+            sleep 1
+            python3 /tmp/ui.py type "demo-pass-1234"
+            sleep 1
+            shot ha-app-04-credentials
+            python3 /tmp/ui.py taps "Log in" "Sign in" "Continue" "Next"
+            sleep 25
+            shot ha-app-05-dashboard
+            sleep 15
+            shot ha-app-06-dashboard
+            adb shell am force-stop "$HA"
+
+            # ---- openHAB app -> public openHAB demo server (sitemaps are public)
+            adb install -r apk/openhab.apk
+            OH=$(adb shell pm list packages -3 | grep -i openhab | sed 's/package://' | tr -d '\r' | head -1)
+            echo "openhab package: $OH"
+            adb shell monkey -p "$OH" -c android.intent.category.LAUNCHER 1
+            sleep 15
+            shot openhab-01-first
+            python3 /tmp/ui.py field 0
+            sleep 2
+            python3 /tmp/ui.py clear
+            python3 /tmp/ui.py type "https://demo.openhab.org"
+            sleep 2
+            shot openhab-02-url
+            python3 /tmp/ui.py taps "Connect" "Continue" "Next" "Add" "Done"
+            sleep 15
+            shot openhab-03-after-connect
+            python3 /tmp/ui.py taps "Continue" "Skip" "Done" "OK" "Next"
+            sleep 15
+            shot openhab-04-sitemap
+            sleep 15
+            shot openhab-05-sitemap
+            adb shell am force-stop "$OH"
+
+            # ---- Aqara Home: proof that a vendor-hosted APK installs and launches
+            adb install -r apk/aqara.apk
+            AQ=$(adb shell pm list packages -3 | grep -i lumi | sed 's/package://' | tr -d '\r' | head -1)
+            echo "aqara package: $AQ"
+            adb shell monkey -p "$AQ" -c android.intent.category.LAUNCHER 1
+            sleep 25
+            shot aqara-01
+            sleep 15
+            shot aqara-02
+            python3 /tmp/ui.py taps "Agree" "Accept" "Allow" "Continue" "OK" "Next"
+            sleep 15
+            shot aqara-03
+
+            adb shell pm list packages -3 | sort > shots/packages-after.txt
+            adb logcat -d -t 500 > shots/logcat-tail.txt
+            ls -l shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smarthome-capture
+          path: shots
