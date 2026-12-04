@@ -1,0 +1,46 @@
+name: hdl-studio-run
+on: workflow_dispatch
+jobs:
+  studio:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Download and install
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dl,shots,out | Out-Null
+          Invoke-WebRequest -Uri 'https://www.hdlaonline.com/eshop/en/support/products/knx-bupsro-software/knx-buspro/hdl-studio-v1-9-65' -Headers @{ 'User-Agent' = 'Mozilla/5.0' } -OutFile dl/studio.zip
+          Expand-Archive dl/studio.zip -DestinationPath dl/x -Force
+          Get-ChildItem dl/x -Recurse | Select-Object FullName,Length | Out-String -Width 300 | Tee-Object out/listing.txt
+          $before = Get-ChildItem 'C:\Program Files','C:\Program Files (x86)' -Directory | ForEach-Object Name
+          $inst = Get-ChildItem dl/x -Recurse -Include *.msi,*.exe | Select-Object -First 1
+          Write-Host "installer: $($inst.FullName)"
+          if ($inst.Extension -eq '.msi') { $p = Start-Process msiexec -ArgumentList '/i',"`"$($inst.FullName)`"",'/qn','/norestart' -PassThru -Wait }
+          else { $p = Start-Process $inst.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/DIR=C:\HDLStudio' -PassThru -Wait -ErrorAction Continue }
+          Write-Host "install exit $($p.ExitCode)"
+          $after = Get-ChildItem 'C:\Program Files','C:\Program Files (x86)','C:\HDLStudio' -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName
+          $after | Out-File out/dirs.txt
+          Get-ChildItem C:\HDLStudio -Recurse -Filter *.exe -ErrorAction SilentlyContinue | Select-Object FullName | Out-File -Append out/dirs.txt
+          Get-Content out/dirs.txt
+      - name: Launch and shoot
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          function Shot($n){ $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $bmp.Save("$PWD\shots\$n.png") }
+          $exe = Get-ChildItem C:\HDLStudio,'C:\Program Files\HDL*','C:\Program Files (x86)\HDL*' -Recurse -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'unins|vc_|redist|update' } | Select-Object -First 5
+          $exe | Select-Object FullName | Out-String | Tee-Object out/exes.txt
+          $main = $exe | Where-Object { $_.Name -match 'Studio' } | Select-Object -First 1
+          if (-not $main) { $main = $exe | Select-Object -First 1 }
+          Start-Process $main.FullName -WorkingDirectory $main.DirectoryName
+          Start-Sleep 20; Shot 's01-launch'
+          Start-Sleep 15; Shot 's02-after'
+          Get-Process | Where-Object MainWindowTitle | Select-Object ProcessName,MainWindowTitle | Out-String | Tee-Object out/windows.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: studio-out
+          path: |
+            shots
+            out
