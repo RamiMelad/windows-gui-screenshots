@@ -1,0 +1,53 @@
+name: hdl-studio-probe2
+on: workflow_dispatch
+jobs:
+  studio:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dl,shots,out | Out-Null
+          Invoke-WebRequest -Uri 'https://www.hdlaonline.com/eshop/en/support/products/knx-bupsro-software/knx-buspro/hdl-studio-v1-9-65' -Headers @{ 'User-Agent' = 'Mozilla/5.0' } -OutFile dl/studio.zip
+          Expand-Archive dl/studio.zip -DestinationPath dl/x -Force
+          $p = Start-Process (Get-ChildItem dl/x -Filter *.exe | Select-Object -First 1).FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/DIR=C:\HDLStudio' -PassThru -Wait
+          Write-Host "install exit $($p.ExitCode)"
+          Get-ChildItem C:\HDLStudio -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'sample|demo|template|\.prj|\.hprj|project' } | Select-Object FullName,Length | Out-File out/projects.txt
+          Get-ChildItem C:\HDLStudio -Recurse -Directory -ErrorAction SilentlyContinue | Select-Object FullName | Out-File out/dirs.txt
+          Get-ChildItem "$env:USERPROFILE\Documents","$env:PUBLIC\Documents" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'HDL|Studio' } | Select-Object FullName | Out-File out/userdocs.txt
+      - name: Probe
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          Add-Type @"
+          using System; using System.Runtime.InteropServices; using System.Text;
+          public class W {
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,int e);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+          }
+          "@
+          function Title { $sb = New-Object System.Text.StringBuilder 256; [void][W]::GetWindowText([W]::GetForegroundWindow(),$sb,256); $sb.ToString() }
+          function Click($x,$y){ [void][W]::SetCursorPos($x,$y); Start-Sleep -Milliseconds 200; [W]::mouse_event(2,0,0,0,0); [W]::mouse_event(4,0,0,0,0) }
+          function Shot($n){ $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $bmp.Save("$PWD\shots\$n.png"); Write-Host "shot $n | fg: $(Title)" }
+          Start-Process 'C:\HDLStudio\Buspro Studio.exe' -WorkingDirectory 'C:\HDLStudio'
+          Start-Sleep 30; Shot 'p00-login'
+          Click 893 126; Start-Sleep 3; Shot 'p01-main'
+          Click 490 48; Start-Sleep 1; Shot 'p02-catalogue-a'; Start-Sleep 4; Shot 'p02-catalogue'
+          [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1
+          Click 62 15; Start-Sleep 1; Shot 'p03-file-menu'
+          Click 80 41; Start-Sleep 1; Shot 'p04-new-a'; Start-Sleep 4; Shot 'p04-new'
+          [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1
+          Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { Write-Host "$($_.ProcessName): $($_.MainWindowTitle)" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: studio-out
+          path: |
+            shots
+            out
